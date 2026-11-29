@@ -1,0 +1,38 @@
+name: Clock compatibility
+
+on:
+  push:
+    branches: [refactor/shared-clock-2026-11-29]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.4', '8.5']
+        config: ['3', '4']
+        clock: ['stable', 'next']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring
+          coverage: none
+          tools: composer:v2
+      - run: composer validate --strict
+      - if: matrix.clock == 'next'
+        run: composer require --no-interaction --no-update 'componenta/clock:dev-refactor/monotonic-standalone-clock-2026-11-29#5b79db89120ad922fbb1b4a75dcda1a808759173'
+      - if: matrix.clock == 'stable'
+        run: composer require --no-interaction --no-update 'componenta/clock:^1.2'
+      - run: composer update --with="componenta/config:^${{ matrix.config }}.0" --no-interaction --prefer-dist --no-progress
+      - run: composer audit --no-interaction
+      - run: composer test

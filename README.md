@@ -72,3 +72,5 @@ $provider->provide('?int|bool')->cast('1');  // true
 ## DI Registration
 
 `ConfigProvider` registers `CasterProviderInterface` as a factory returning `CasterProvider`.
+
+Clock 1.x and 2.x are supported. Config is a direct dependency of the provider, independent of the installation contract of Clock. The compatibility matrix verifies Clock 1.2 and the development version of Clock 2 against Config 3 and 4.

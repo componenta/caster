@@ -72,3 +72,5 @@ $provider->provide('?int|bool')->cast('1');  // true
 ## DI-регистрация
 
 `ConfigProvider` регистрирует `CasterProviderInterface` через фабрику, возвращающую `CasterProvider`.
+
+Поддерживаются Clock 1.x и 2.x. Config объявлен прямой зависимостью провайдера независимо от установочного контракта Clock. Матрица совместимости проверяет Clock 1.2 и рабочую версию Clock 2 с Config 3 и 4.
