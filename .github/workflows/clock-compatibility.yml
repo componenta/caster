@@ -30,7 +30,7 @@ jobs:
           tools: composer:v2
       - run: composer validate --strict
       - if: matrix.clock == 'next'
-        run: composer require --no-interaction --no-update 'componenta/clock:dev-refactor/monotonic-standalone-clock-2026-11-29#b767502d09cbbae14a7f3646550668952883e5e3'
+        run: composer require --no-interaction --no-update 'componenta/clock:dev-refactor/monotonic-standalone-clock-2026-11-29#b601d4f0e0bfecc0e56aafaba49b193f9057d82a'
       - if: matrix.clock == 'stable'
         run: composer require --no-interaction --no-update 'componenta/clock:^1.2'
       - run: composer update --with="componenta/config:^${{ matrix.config }}.0" --no-interaction --prefer-dist --no-progress
