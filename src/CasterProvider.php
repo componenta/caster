@@ -35,6 +35,7 @@ class CasterProvider implements CasterProviderInterface
     public function register(string $name, callable $factory): self
     {
         $this->factories[$name] = $factory;
+        unset($this->cache[$name]);
 
         return $this;
     }
