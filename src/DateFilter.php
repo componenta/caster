@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Componenta\Caster;
 
+use DateTimeImmutable;
+use DateTimeZone;
+
 /**
  * Parses a smart date filter string into a structured array.
  *
@@ -18,6 +21,7 @@ namespace Componenta\Caster;
  */
 final class DateFilter implements CasterInterface
 {
+    private static ?DateTimeZone $utc = null;
     private(set) string $name = 'date_filter';
 
     public function __construct(
@@ -68,6 +72,10 @@ final class DateFilter implements CasterInterface
             return $result;
         }
 
+        if (str_contains($this->format, ',') && ($date = $this->parseDate($value)) !== null) {
+            return ['dates' => [$date]];
+        }
+
         // dd.mm.yyyy,dd.mm.yyyy (specific dates)
         $parts = array_map('trim', explode(',', $value));
         $dates = [];
@@ -84,8 +92,16 @@ final class DateFilter implements CasterInterface
 
     private function parseDate(string $value): ?string
     {
-        $date = \DateTimeImmutable::createFromFormat($this->format, trim($value));
+        $date = DateTimeImmutable::createFromFormat($this->format, trim($value), self::$utc ??= new DateTimeZone('UTC'));
+        if ($date === false) {
+            return null;
+        }
 
-        return $date !== false ? $date->format('Y-m-d') : null;
+        $errors = DateTimeImmutable::getLastErrors();
+        if ($errors !== false && ($errors['error_count'] !== 0 || array_diff($errors['warnings'], ['Trailing data']) !== [])) {
+            return null;
+        }
+
+        return $date->format('Y-m-d');
     }
 }

@@ -1,0 +1,43 @@
+name: Verify package
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: PHP ${{ matrix.php }} / Clock ${{ matrix.clock }} / ${{ matrix.dependencies }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.4', '8.5']
+        clock: ['1', '2']
+        dependencies: [lowest, current]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring
+          coverage: none
+          tools: composer:v2
+      - run: composer validate --strict
+      - name: Select Clock release line
+        env:
+          CLOCK_MAJOR: ${{ matrix.clock }}
+        run: composer require "componenta/clock:^$CLOCK_MAJOR.0" --no-update --no-interaction
+      - if: matrix.dependencies == 'lowest'
+        run: composer update --no-interaction --prefer-dist --prefer-stable --prefer-lowest
+      - if: matrix.dependencies == 'current'
+        run: composer update --no-interaction --prefer-dist
+      - run: composer check-platform-reqs
+      - run: composer audit --locked
+      - run: find src tests -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+      - run: composer test

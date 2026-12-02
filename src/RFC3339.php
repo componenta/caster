@@ -56,12 +56,24 @@ final class RFC3339 implements CasterInterface
     {
         // Numeric strings - Unix timestamps; everything else goes through
         // the factory's auto-detecting parser (ISO 8601, RFC 2822, etc.).
+        $wholeSeconds = null;
         if (is_numeric($value)) {
-            return $this->factory->fromTimestamp((int) $value);
+            $timestamp = (int) $value;
+            // A whole-second string can exceed the native integer range on 32-bit PHP.
+            if (PHP_INT_SIZE === 4 && ($timestamp === PHP_INT_MIN || $timestamp === PHP_INT_MAX)
+                && preg_match('/\A\s*([+-]?)([0-9]+)\s*\z/', $value, $parts) === 1
+            ) {
+                $wholeSeconds = ($parts[1] === '-' ? '-' : '') . ltrim($parts[2], '0');
+            }
+            if ($wholeSeconds === null || $wholeSeconds === (string) $timestamp) {
+                return $this->factory->fromTimestamp($timestamp);
+            }
         }
 
         try {
-            return $this->factory->parse($value);
+            return $wholeSeconds === null
+                ? $this->factory->parse($value)
+                : $this->factory->fromFormat('U', $wholeSeconds);
         } catch (\Throwable $e) {
             throw new CasterException($value, $this->name, previous: $e);
         }

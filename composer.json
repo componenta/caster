@@ -6,6 +6,7 @@
     "require": {
         "componenta/clock": "^1.0 || ^2.0",
         "componenta/config": "^1.0 || ^2.0.2 || ^3.0 || ^4.0",
+        "ext-mbstring": "*",
         "php": "^8.4"
     },
     "autoload": {

@@ -35,6 +35,10 @@ class CasterProvider implements CasterProviderInterface
     public function register(string $name, callable $factory): self
     {
         $this->factories[$name] = $factory;
+        unset($this->cache[$name]);
+        if ($name === 'string' && !isset($this->factories['map'])) {
+            unset($this->cache['map']);
+        }
 
         return $this;
     }
@@ -66,34 +70,34 @@ class CasterProvider implements CasterProviderInterface
             return $this->cache[$definition];
         }
 
-        if (str_contains($definition, ':')) {
-            $colonPos = strpos($definition, ':');
-            $name = substr($definition, 0, $colonPos);
-            $params = array_map('trim', explode(',', substr($definition, $colonPos + 1)));
+        $colonPos = strpos($definition, ':');
+        $name = $colonPos === false ? $definition : substr($definition, 0, $colonPos);
+        $params = $colonPos === false ? [] : array_map('trim', explode(',', substr($definition, $colonPos + 1)));
+        $factory = $this->factories[$name] ?? null;
+        $caster = match (true) {
+            $factory !== null => $factory($params),
+            $name === 'map' => $this->createMap($params),
+            $colonPos === false && in_array($definition, hash_algos(), true) => new Hash($definition),
+            default => null,
+        };
 
-            $factory = $this->factories[$name] ?? null;
-
-            return $factory !== null ? $factory($params) : null;
+        if ($colonPos === false && $caster !== null) {
+            $this->cache[$definition] = $caster;
         }
-
-        $factory = $this->factories[$definition] ?? null;
-
-        if ($factory === null) {
-            // Fallback: try as hash algorithm name (md5, sha256, etc.)
-            if (in_array($definition, hash_algos(), true)) {
-                $caster = new Hash($definition);
-                $this->cache[$definition] = $caster;
-
-                return $caster;
-            }
-
-            return null;
-        }
-
-        $caster = $factory([]);
-        $this->cache[$definition] = $caster;
 
         return $caster;
+    }
+
+    /** @param list<string> $params */
+    private function createMap(array $params): ?Map
+    {
+        if ($params === []) {
+            return new Map($this->provide('string') ?? new Str);
+        }
+
+        $itemCaster = $this->provide($params[0]);
+
+        return $itemCaster !== null ? new Map($itemCaster) : null;
     }
 
     private function createPipeline(string $definition): ?CasterInterface
@@ -143,7 +147,6 @@ class CasterProvider implements CasterProviderInterface
         $this->register('csv_contains', static fn(array $p) => new CsvContains($p[0] ?? ''));
         $this->register('explode', static fn(array $p) => new Explode($p[0] ?? ','));
         $this->register('implode', static fn(array $p) => new Implode($p[0] ?? ','));
-        $this->register('map', fn(array $p) => new Map($this->provide($p[0] ?? 'string') ?? new Str));
         $this->register('unique', static fn() => new Unique);
         $this->register('keys', static fn(array $p) => new Keys($p));
 
