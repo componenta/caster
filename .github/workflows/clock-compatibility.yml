@@ -15,7 +15,7 @@ jobs:
       matrix:
         php: ['8.4', '8.5']
         config: ['3', '4']
-        clock: ['stable', 'next']
+        clock: ['1', '2']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,9 +27,9 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: composer validate --strict
-      - if: matrix.clock == 'next'
-        run: composer require --no-interaction --no-update 'componenta/clock:dev-refactor/monotonic-standalone-clock-2026-11-29#b601d4f0e0bfecc0e56aafaba49b193f9057d82a'
-      - if: matrix.clock == 'stable'
+      - if: matrix.clock == '2'
+        run: composer require --no-interaction --no-update 'componenta/clock:^2.0'
+      - if: matrix.clock == '1'
         run: composer require --no-interaction --no-update 'componenta/clock:^1.2'
       - run: composer update --with="componenta/config:^${{ matrix.config }}.0" --no-interaction --prefer-dist --no-progress
       - run: composer audit --no-interaction
