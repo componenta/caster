@@ -1,8 +1,6 @@
 name: Clock compatibility
 
 on:
-  push:
-    branches: [refactor/shared-clock-2026-11-29]
   pull_request:
   workflow_dispatch:
 
