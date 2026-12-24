@@ -4,61 +4,195 @@ declare(strict_types=1);
 
 namespace Componenta\Caster;
 
+use Componenta\Caster\Internal\Definition;
+use Componenta\Caster\Text\Hash;
+use Componenta\Clock\DateTimeFactory;
+use Componenta\Clock\DateTimeFactoryInterface;
+
 /**
  * Registry for type casters.
  *
  * Supports:
  * - Simple casters: `int`, `bool`, `csv`
- * - Parameterized casters: `csv_contains:sessions` -> factory receives `['sessions']`
+ * - Parameterized casters: `keys:id,name` -> factory receives `['id', 'name']`
+ * - Exact definitions: `decode:json` -> registered as a whole
  * - Pipeline syntax: `int|bool` -> chains casters sequentially (`'1' -> 1 -> true`)
+ * - Null-safe prefix: `?int|bool` -> leaves null alone, otherwise runs the rest of the chain
  * - Custom factories: `register('my_caster', fn(array $p) => new MyCaster($p[0]))`
+ *
+ * A single definition (`name:arguments`) is resolved in this order:
+ * 1. A factory registered under the whole definition (`decode:json`).
+ * 2. An operation in a registered group, or the ordinary name before the first colon.
+ * 3. A bare hash algorithm name (`md5`, `sha256`).
  */
 class CasterProvider implements CasterProviderInterface
 {
-    /** @var array<string, callable(array): CasterInterface> */
+    /** @var array<string, callable(?string, CasterProviderInterface): ?CasterInterface> */
     private array $factories = [];
+
+    /** @var array<string, true> Prefixes that reserve the first argument for an operation. */
+    private array $groups = [];
 
     /** @var array<string, CasterInterface> */
     private array $cache = [];
 
-    public function __construct()
+    /** @var array<string, array<string, true>> Transitive inputs of cached factories. */
+    private array $dependencies = [];
+
+    /** @var array<string, array<string, true>|null> Active definitions. Only cacheable calls collect inputs. */
+    private array $building = [];
+
+    public function __construct(DateTimeFactoryInterface $factory = new DateTimeFactory('UTC'))
     {
-        $this->registerDefaults();
+        Scalar\Module::register($this);
+        Text\Module::register($this);
+        Numeric\Module::register($this);
+        Temporal\Module::register($this, $factory);
+        Collection\Module::register($this);
+        Value\Module::register($this);
+        Case\Module::register($this);
+        Decode\Module::register($this);
+        Encode\Module::register($this);
     }
 
     /**
      * Registers a caster factory.
      *
-     * @param string $name Caster name.
-     * @param callable(array): CasterInterface $factory Receives parsed parameters array.
+     * The name is either a plain caster name (`keys`, arguments after the colon are
+     * split by comma) or a whole definition (`decode:json`, the factory receives `[]`).
+     *
+     * @param string $name Caster name or exact definition.
+     * @param callable(list<string>): CasterInterface $factory Receives parsed parameters array.
      */
     public function register(string $name, callable $factory): self
     {
+        return $this->registerRaw(
+            $name,
+            static fn(?string $arguments): CasterInterface => $factory(match (true) {
+                $arguments === null => [],
+                str_contains($arguments, ',') => array_map('trim', explode(',', $arguments)),
+                default => [trim($arguments)],
+            }),
+        );
+    }
+
+    /**
+     * Registers a factory that receives the argument string as is.
+     *
+     * For casters whose arguments are not a comma separated list: a date format
+     * (`date:Y-m-d H:i`) or a nested definition (`map:clamp:10,20`).
+     *
+     * @param string $name Caster name or exact definition.
+     * @param callable(?string, CasterProviderInterface): ?CasterInterface $factory Receives everything
+     *        after the first colon (null if there is none) and the provider. May return null
+     *        when the arguments cannot be resolved.
+     */
+    public function registerRaw(string $name, callable $factory): self
+    {
         $this->factories[$name] = $factory;
-        unset($this->cache[$name]);
-        if ($name === 'string' && !isset($this->factories['map'])) {
-            unset($this->cache['map']);
+        $this->invalidate($name);
+
+        return $this;
+    }
+
+    private function invalidate(string $name): void
+    {
+        unset($this->cache[$name], $this->dependencies[$name]);
+        foreach ($this->dependencies as $owner => $inputs) {
+            if (isset($inputs[$name])) {
+                unset($this->cache[$owner], $this->dependencies[$owner]);
+            }
+        }
+        // A registration during construction also invalidates the pending result.
+        foreach ($this->building as $owner => $inputs) {
+            if (isset($inputs[$name])) {
+                $this->building[$owner] = null;
+            }
+        }
+    }
+
+    /** @param class-string<CasterInterface> $class */
+    public function registerClass(string $name, string $class): self
+    {
+        return $this->registerRaw($name, static function (?string $arguments) use ($name, $class): CasterInterface {
+            if ($arguments !== null) {
+                throw new \InvalidArgumentException("Caster $name does not accept arguments.");
+            }
+
+            return new $class();
+        });
+    }
+
+    /**
+     * Registers a family of casters under a common prefix.
+     *
+     * The prefix on its own stays independent. Unknown operations never fall through
+     * to it. Arguments after the operation are parsed just as they are for register().
+     *
+     * Use a class for a parameterless operation or a closure for parsed arguments.
+     *
+     * @param array<string, class-string<CasterInterface>|(\Closure(list<string>): CasterInterface)> $factories
+     */
+    public function registerGroup(string $prefix, array $factories): self
+    {
+        if ($prefix === '' || strpbrk($prefix, ':|?') !== false) {
+            throw new \InvalidArgumentException('A group needs a plain prefix.');
+        }
+        foreach ($factories as $suffix => $_) {
+            if ($suffix === '' || strpbrk($suffix, ':|?') !== false) {
+                throw new \InvalidArgumentException('A group needs plain operation names.');
+            }
+        }
+        $this->reserveGroup($prefix);
+        foreach ($factories as $suffix => $factory) {
+            $key = $prefix . ':' . $suffix;
+            if (is_string($factory)) {
+                $this->registerClass($key, $factory);
+            } else {
+                $this->register($key, $factory);
+            }
         }
 
         return $this;
     }
 
-    public function provide(string $name): ?CasterInterface
+    private function reserveGroup(string $prefix): void
     {
-        // Null-safe wrapper: "?datetime" means "leave null alone, otherwise
-        // run the rest of the chain". The `?` always binds to the WHOLE
-        // tail (including `|`-pipelines) - wrapping the chain rather than
-        // a single segment is what makes `?int|bool` short-circuit on null
-        // before the int caster sees it.
-        if ($name !== '' && $name[0] === '?') {
-            $inner = $this->provide(substr($name, 1));
-
-            return $inner !== null ? new NullSafe($inner) : null;
+        if (isset($this->groups[$prefix])) {
+            return;
         }
 
-        // Pipeline: "int|bool"
+        $this->groups[$prefix] = true;
+        // A previously parameterized lookup may now be an unknown operation.
+        // The bare name and already exact definitions keep their identity.
+        foreach ($this->dependencies + $this->building as $inputs) {
+            if (!isset($inputs[$prefix])) {
+                continue;
+            }
+
+            foreach ($inputs as $input => $_) {
+                if (str_starts_with((string) $input, $prefix . ':') && !isset($this->factories[$input])) {
+                    $this->invalidate($input);
+                }
+            }
+        }
+    }
+
+    /**
+     * @phpstan-impure Factories may replace registrations during lookup.
+     *
+     * @throws \InvalidArgumentException If a known caster gets malformed parameters (`round:abc`).
+     */
+    public function provide(string $name): ?CasterInterface
+    {
         if (str_contains($name, '|')) {
             return $this->createPipeline($name);
+        }
+
+        if (str_starts_with($name, '?')) {
+            $inner = $this->createSingle(ltrim($name, '?'));
+
+            return $inner !== null ? new NullSafe($inner) : null;
         }
 
         return $this->createSingle($name);
@@ -66,46 +200,107 @@ class CasterProvider implements CasterProviderInterface
 
     private function createSingle(string $definition): ?CasterInterface
     {
+        if ($this->building !== []) {
+            $this->recordInput($definition);
+        }
         if (isset($this->cache[$definition])) {
             return $this->cache[$definition];
         }
 
         $colonPos = strpos($definition, ':');
-        $name = $colonPos === false ? $definition : substr($definition, 0, $colonPos);
-        $params = $colonPos === false ? [] : array_map('trim', explode(',', substr($definition, $colonPos + 1)));
-        $factory = $this->factories[$name] ?? null;
-        $caster = match (true) {
-            $factory !== null => $factory($params),
-            $name === 'map' => $this->createMap($params),
-            $colonPos === false && in_array($definition, hash_algos(), true) => new Hash($definition),
-            default => null,
-        };
 
-        if ($colonPos === false && $caster !== null) {
-            $this->cache[$definition] = $caster;
+        // 1. The whole definition: "int", "decode:json".
+        $factory = $this->factories[$definition] ?? null;
+        $arguments = null;
+
+        // 2. Grouped arguments start after the operation. Ordinary and raw arguments
+        // start after the first colon, including a complete nested map definition.
+        if ($factory === null && $colonPos !== false) {
+            $key = substr($definition, 0, $colonPos);
+            if (isset($this->groups[$key])) {
+                $colonPos = strpos($definition, ':', $colonPos + 1);
+                if ($colonPos === false) {
+                    return null;
+                }
+                $key = substr($definition, 0, $colonPos);
+            }
+            if ($this->building !== []) {
+                $this->recordInput($key);
+            }
+            $factory = $this->factories[$key] ?? null;
+            // Arguments come from the caller and are unbounded - don't keep them.
+            if ($factory === null) {
+                return null;
+            }
+            $arguments = substr($definition, $colonPos + 1);
         }
 
-        return $caster;
+        if ($factory === null) {
+            return in_array($definition, hash_algos(), true)
+                ? $this->cache[$definition] = new Hash($definition)
+                : null;
+        }
+
+        if (array_key_exists($definition, $this->building)) {
+            throw new \LogicException(sprintf('Circular caster definition "%s".', $definition));
+        }
+
+        $this->building[$definition] = $arguments === null ? [$definition => true] : null;
+        try {
+            $caster = $factory($arguments, $this);
+            if ($caster !== null && $arguments === null) {
+                $this->remember($definition, $caster);
+            }
+
+            return $caster;
+        } finally {
+            unset($this->building[$definition]);
+        }
     }
 
-    /** @param list<string> $params */
-    private function createMap(array $params): ?Map
+    private function remember(string $definition, CasterInterface $caster): void
     {
-        if ($params === []) {
-            return new Map($this->provide('string') ?? new Str);
+        $inputs = $this->building[$definition] ?? null;
+        if ($inputs === null) {
+            return;
         }
 
-        $itemCaster = $this->provide($params[0]);
+        $this->cache[$definition] = $caster;
+        if (count($inputs) > 1) {
+            $this->dependencies[$definition] = $inputs;
+        }
+    }
 
-        return $itemCaster !== null ? new Map($itemCaster) : null;
+    public function __clone(): void
+    {
+        $this->building = [];
+    }
+
+    private function recordInput(string $key): void
+    {
+        foreach ($this->building as $owner => $inputs) {
+            if ($inputs === null) {
+                continue;
+            }
+            $inputs[$key] = true;
+            $this->building[$owner] = $inputs + ($this->dependencies[$key] ?? []);
+        }
     }
 
     private function createPipeline(string $definition): ?CasterInterface
     {
         $casters = [];
+        $prefixes = [];
 
         foreach (explode('|', $definition) as $segment) {
-            $caster = $this->createSingle(trim($segment));
+            $segment = Definition::nested($segment);
+            if (str_starts_with($segment, '?')) {
+                // In nullable|?int|bool the guard applies to the whole remaining chain.
+                $prefixes[] = $casters;
+                $casters = [];
+                $segment = ltrim($segment, '?');
+            }
+            $caster = $this->createSingle($segment);
 
             if ($caster === null) {
                 return null;
@@ -114,54 +309,12 @@ class CasterProvider implements CasterProviderInterface
             $casters[] = $caster;
         }
 
-        return new Pipeline($casters);
-    }
+        while ($prefixes !== []) {
+            $tail = new NullSafe(count($casters) === 1 ? $casters[0] : new Pipeline($casters));
+            $casters = array_pop($prefixes);
+            $casters[] = $tail;
+        }
 
-    private function registerDefaults(): void
-    {
-        // Scalars
-        $this->register('int', static fn() => new Integer);
-        $this->register('bool', static fn() => new Boolean);
-        $this->register('float', static fn() => new Decimal);
-        $this->register('string', static fn() => new Str);
-        $this->register('array', static fn() => new Arr);
-        $this->register('nullable', static fn() => new Nullable);
-
-        // Strings
-        $this->register('trim', static fn() => new Trim);
-        $this->register('lower', static fn() => new Lower);
-        $this->register('upper', static fn() => new Upper);
-        $this->register('strip_tags', static fn() => new StripTags);
-        $this->register('base64', static fn() => new Base64);
-        $this->register('url_decode', static fn() => new UrlDecode);
-        $this->register('json', static fn() => new Json);
-
-        // Numeric
-        $this->register('abs', static fn() => new Abs);
-        $this->register('round', static fn(array $p) => new Round((int) ($p[0] ?? 0)));
-        $this->register('clamp', static fn(array $p) => new Clamp((float) ($p[0] ?? 0), (float) ($p[1] ?? PHP_FLOAT_MAX)));
-
-        // Arrays
-        $this->register('csv', static fn() => new Csv);
-        $this->register('csv_int', static fn() => new CsvInt);
-        $this->register('csv_contains', static fn(array $p) => new CsvContains($p[0] ?? ''));
-        $this->register('explode', static fn(array $p) => new Explode($p[0] ?? ','));
-        $this->register('implode', static fn(array $p) => new Implode($p[0] ?? ','));
-        $this->register('unique', static fn() => new Unique);
-        $this->register('keys', static fn(array $p) => new Keys($p));
-
-        // Default/fallback
-        $this->register('default', static fn(array $p) => new DefaultValue($p[0] ?? ''));
-
-        // Dates
-        $this->register('date_filter', static fn() => new DateFilter);
-        $this->register('datetime', static fn() => new DateTime);
-        $this->register('rfc3339', static fn() => new RFC3339);
-
-        // Enum
-        $this->register('enum', static fn(array $p) => new EnumValue($p[0] ?? ''));
-
-        // Hash - "hash:md5", "hash:sha256"; shorthand "md5", "sha256" resolved via fallback
-        $this->register('hash', static fn(array $p) => new Hash($p[0] ?? 'md5'));
+        return count($casters) === 1 ? $casters[0] : new Pipeline($casters);
     }
 }

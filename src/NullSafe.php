@@ -14,20 +14,16 @@ namespace Componenta\Caster;
  *   `?int|bool`  -> null -> null
  *                  "1"  -> Integer("1") -> 1 -> Boolean(1) -> true
  *
- * Distinct from {@see Nullable} (the `'nullable'` directive),
+ * Distinct from {@see Scalar\Nullable} (the `'nullable'` directive),
  * which **coerces** empty-ish values (`""`, `"null"`) to null. This one
  * never transforms anything - it only short-circuits on already-null
  * inputs.
  */
-final class NullSafe implements CasterInterface
+final readonly class NullSafe implements CasterInterface
 {
-    private(set) string $name;
-
     public function __construct(
-        private readonly CasterInterface $inner,
-    ) {
-        $this->name = '?' . $inner->name;
-    }
+        private CasterInterface $inner,
+    ) {}
 
     public function cast(mixed $value): mixed
     {
